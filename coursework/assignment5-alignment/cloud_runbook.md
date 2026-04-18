@@ -305,3 +305,90 @@ tar -czf deliverables/a5_a6_results_$(date +%Y%m%d_%H%M).tar.gz \
 
 - `bitsandbytes` 或 `flash-attn` 报错：确认 CUDA 版本与驱动匹配
 - `tokenizer/model path` 错误：优先检查脚本中硬编码的 `BASE_MODEL` 与配置对象中的 `base_model`
+
+## 18. Kaggle 运行范围（精简版）
+
+- 建议在 Kaggle 运行：A6（完整），A1/A3/A4（smoke 或最小验证）。
+- 可在 Kaggle 运行：A2 基础测试。
+- 不建议在 Kaggle 全量运行：A5 的完整 SFT/EI/GRPO（显存与时长通常不足）。
+
+## 19. 从 GitHub 远程拉取/更新项目（Kaggle）
+
+先在 Kaggle Notebook 设置：
+
+1. `Settings` -> 打开 `Internet`
+2. 需要 GPU 时把 `Accelerator` 设为 `GPU`
+
+首次拉取：
+
+```bash
+!git clone https://github.com/XanderY-2I/Stanford_CS336.git /kaggle/working/Stanford_CS336
+%cd /kaggle/working/Stanford_CS336
+!git branch -a
+!python -V
+!nvidia-smi
+```
+
+已存在仓库时更新到最新：
+
+```bash
+%cd /kaggle/working/Stanford_CS336
+!git fetch --all
+!git reset --hard origin/main
+!git pull
+```
+
+## 20. Kaggle 最短执行命令
+
+### 20.1 A6（推荐完整跑）
+
+```bash
+%cd /kaggle/working/Stanford_CS336/coursework/assignment6-evaluation
+!pip install -U pip
+!pip install lm-evaluation-harness evalscope "evalscope[app]"
+!mkdir -p logs
+!python lm_eval_demo.py 2>&1 | tee logs/01_lm_eval_demo.log
+!python evalscope_demo.py 2>&1 | tee logs/02_evalscope_demo.log
+```
+
+### 20.2 A1/A3/A4（最小验证）
+
+```bash
+# A1
+%cd /kaggle/working/Stanford_CS336/coursework/assignment1-basics
+!pip install torch numpy transformers tokenizers tqdm psutil matplotlib
+!python train.py --epochs 1 --batch_size 8
+
+# A3
+%cd /kaggle/working/Stanford_CS336/coursework/assignment3-scaling
+!pip install scipy
+!python train.py --epochs 1 --batch_size 4 --d_model 256 --num_layers 8 --num_heads 8
+
+# A4
+%cd /kaggle/working/Stanford_CS336/coursework/assignment4-data
+!pip install resiliparse langdetect xopen mmh3 pytest
+!python -m pytest -q
+```
+
+### 20.3 A5（仅 baseline smoke）
+
+```bash
+%cd /kaggle/working/Stanford_CS336/coursework/assignment5-alignment
+!pip install -U uv
+!uv sync --no-install-package flash-attn
+!uv sync
+!uv run python cs336_alignment/evaluate_math.py
+```
+
+## 21. Kaggle 结果打包
+
+```bash
+%cd /kaggle/working/Stanford_CS336/coursework
+!tar -czf /kaggle/working/cs336_kaggle_results_$(date +%Y%m%d_%H%M).tar.gz \
+  assignment6-evaluation/lab6.md \
+  assignment6-evaluation/logs \
+  assignment6-evaluation/outputs
+!ls -lh /kaggle/working/cs336_kaggle_results_*.tar.gz
+```
+
+在 Kaggle 右侧 `Output` 面板下载该压缩包。

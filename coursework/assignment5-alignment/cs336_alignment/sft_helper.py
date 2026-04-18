@@ -155,7 +155,9 @@ def masked_normalize(
         summed = masked_tensor.sum(dim=dim)
 
     # 归一化
-    return summed / normalize_constant
+    if normalize_constant <= 0:
+        raise ValueError(f"normalize_constant must be > 0, got {normalize_constant}")
+    return summed / float(normalize_constant)
 
 
 def sft_microbatch_train_step(
@@ -192,9 +194,6 @@ def sft_microbatch_train_step(
         "microbatch_loss": microbatch_loss.detach(),
     }
     return loss, metadata
-
-
-    return log_dict
 
 
 

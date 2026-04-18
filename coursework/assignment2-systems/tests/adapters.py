@@ -4,6 +4,11 @@ from typing import Type
 
 import torch
 
+from cs336_systems.ddp_bucket import TeachingDDPBucketed, TeachingDDPOverlapPerParam
+from cs336_systems.flash_attention import FlashAttentionAutograd
+from cs336_systems.flash_attention_triton import FlashAttentionTriton
+from cs336_systems.sharded_optimizer import ShardedOptimizer
+
 
 
 def get_flashattention_autograd_function_pytorch() -> Type:
@@ -14,8 +19,7 @@ def get_flashattention_autograd_function_pytorch() -> Type:
     Returns:
         一个类对象（不是类的实例）
     """
-    # 例如: return MyFlashAttnAutogradFunctionClass
-    raise NotImplementedError
+    return FlashAttentionAutograd
 
 
 def get_flashattention_autograd_function_triton() -> Type:
@@ -27,8 +31,7 @@ def get_flashattention_autograd_function_triton() -> Type:
     Returns:
         一个类对象（不是类的实例）
     """
-    # 例如: return MyTritonFlashAttentionAutogradFunctionClass
-    raise NotImplementedError
+    return FlashAttentionTriton
 
 
 def get_ddp_individual_parameters(module: torch.nn.Module) -> torch.nn.Module:
@@ -44,8 +47,9 @@ def get_ddp_individual_parameters(module: torch.nn.Module) -> torch.nn.Module:
     Returns:
         DDP类的实例。
     """
-    # 例如: return DDPIndividualParameters(module)
-    raise NotImplementedError
+    ddp = TeachingDDPOverlapPerParam(module)
+    ddp.module = ddp.model
+    return ddp
 
 
 def ddp_individual_parameters_on_after_backward(ddp_model: torch.nn.Module, optimizer: torch.optim.Optimizer):
@@ -58,8 +62,8 @@ def ddp_individual_parameters_on_after_backward(ddp_model: torch.nn.Module, opti
         optimizer: torch.optim.Optimizer
             与DDP包装模型一起使用的优化器。
     """
-    # 例如: ddp_model.finish_gradient_synchronization()
-    raise NotImplementedError
+    del optimizer
+    ddp_model.finalize_gradients()
 
 
 def get_ddp_bucketed(module: torch.nn.Module, bucket_size_mb: float) -> torch.nn.Module:
@@ -75,7 +79,9 @@ def get_ddp_bucketed(module: torch.nn.Module, bucket_size_mb: float) -> torch.nn
     Returns:
         DDP类的实例。
     """
-    raise NotImplementedError
+    ddp = TeachingDDPBucketed(module, bucket_size_mb=bucket_size_mb)
+    ddp.module = ddp.model
+    return ddp
 
 
 def ddp_bucketed_on_after_backward(ddp_model: torch.nn.Module, optimizer: torch.optim.Optimizer):
@@ -88,8 +94,8 @@ def ddp_bucketed_on_after_backward(ddp_model: torch.nn.Module, optimizer: torch.
         optimizer: torch.optim.Optimizer
             与DDP包装模型一起使用的优化器。
     """
-    # 例如: ddp_model.finish_gradient_synchronization()
-    raise NotImplementedError
+    del optimizer
+    ddp_model.finalize_gradients()
 
 
 def ddp_bucketed_on_train_batch_start(ddp_model: torch.nn.Module, optimizer: torch.optim.Optimizer):
@@ -102,7 +108,7 @@ def ddp_bucketed_on_train_batch_start(ddp_model: torch.nn.Module, optimizer: tor
         optimizer: torch.optim.Optimizer
             与DDP包装模型一起使用的优化器。
     """
-    raise NotImplementedError
+    del ddp_model, optimizer
 
 
 def get_sharded_optimizer(params, optimizer_cls: Type[torch.optim.Optimizer], **kwargs) -> torch.optim.Optimizer:
@@ -119,4 +125,4 @@ def get_sharded_optimizer(params, optimizer_cls: Type[torch.optim.Optimizer], **
     Returns:
         分片优化器的实例。
     """
-    raise NotImplementedError
+    return ShardedOptimizer(params=params, optimizer_cls=optimizer_cls, **kwargs)

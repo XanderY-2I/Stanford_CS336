@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.distributed as dist
 
-from sharded_optimizer import ShardedOptimizer   # 假设你把之前代码存成这个文件
+from cs336_systems.sharded_optimizer import ShardedOptimizer
 
 
 def setup_distributed():

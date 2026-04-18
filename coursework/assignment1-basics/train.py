@@ -384,7 +384,7 @@ def main():
         if epoch % 1 == 0:
 
             save_checkpoint(
-                path=f"ckpt/epoch_{epoch}.pt",
+                path=os.path.join(args.checkpoint_dir, f"epoch_{epoch}.pt"),
                 model=model,
                 optimizer=optimizer,
                 iteration=step_t,

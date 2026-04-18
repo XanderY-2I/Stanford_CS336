@@ -74,14 +74,14 @@ def compute_group_normalized_rewards(
     centered = rewards_g - group_mean  # (n_groups, group_size)
 
     if normalize_by_std:
-        # std per group; use unbiased=False for stability (population std)
-        group_std = rewards_g.std(dim=1, keepdim=True, unbiased=True)  # (n_groups, 1)
+        # std per group; use population std for better behavior on small group_size
+        group_std = rewards_g.std(dim=1, keepdim=True, unbiased=False)  # (n_groups, 1)
         denom = group_std + float(advantage_eps)
         advantages_g = centered / denom
         zero_std_groups = (group_std.squeeze(1) == 0).sum().item()
     else:
         advantages_g = centered
-        group_std = rewards_g.std(dim=1, keepdim=True, unbiased=True)
+        group_std = rewards_g.std(dim=1, keepdim=True, unbiased=False)
         zero_std_groups = (group_std.squeeze(1) == 0).sum().item()
 
     advantages = advantages_g.reshape(-1)  # (rollout_batch_size,)
@@ -277,8 +277,10 @@ def compute_policy_gradient_loss(
             raise ValueError("advantages is required when loss_type == 'grpo_clip'")
         if old_log_probs is None:
             raise ValueError("old_log_probs is required when loss_type == 'grpo_clip'")
-        if cliprange is None:
+        if loss_type == "grpo_clip" and cliprange is None:
             raise ValueError("cliprange is required when loss_type == 'grpo_clip'")
+        if cliprange is None:
+            cliprange = 0.2
 
         loss, clip_meta = compute_grpo_clip_loss(
             advantages=advantages,
@@ -325,7 +327,8 @@ def masked_mean(
     masked_sum = (tensor * m).sum() if dim is None else (tensor * m).sum(dim=dim)
     denom = m.sum() if dim is None else m.sum(dim=dim)
 
-    return masked_sum / denom
+    eps = torch.finfo(tensor.dtype).eps
+    return masked_sum / torch.clamp(denom, min=eps)
 
 def masked_normalize(
         tensor: torch.Tensor,
@@ -406,7 +409,13 @@ def grpo_microbatch_train_step(
     if length_norm == "masked_mean":
         per_example_loss = masked_mean(per_token_loss, mask, dim=1)  # (B,)
     elif length_norm == "masked_normalize":
-        per_example_loss = masked_normalize(per_token_loss, mask, dim=1, constant_normalizer=1024)  # (B,)
+        # Normalize by a fixed token budget (assignment setup uses max_tokens=1024)
+        per_example_loss = masked_normalize(
+            per_token_loss,
+            mask,
+            dim=1,
+            constant_normalizer=1024.0,
+        )
     else:
         raise ValueError(f"Unknown length_norm: {length_norm}")
 

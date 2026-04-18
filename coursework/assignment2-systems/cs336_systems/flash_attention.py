@@ -14,7 +14,7 @@ class FlashAttentionAutograd(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(ctx, Q, K, V):
+    def forward(ctx, Q, K, V, is_causal=False):
         B, Nq, d = Q.shape
         Nk = K.shape[1]
 
@@ -71,6 +71,14 @@ class FlashAttentionAutograd(torch.autograd.Function):
                     # --------------------------------------------
                     S = q_i @ k_j.T * scale  # (Bq, Bk)
 
+                    if is_causal:
+                        q_start = i * Bq
+                        k_start = j * Bk
+                        q_idx = q_start + torch.arange(q_i.shape[0], device=Q.device).unsqueeze(1)
+                        k_idx = k_start + torch.arange(k_j.shape[0], device=Q.device).unsqueeze(0)
+                        causal_mask = q_idx >= k_idx
+                        S = torch.where(causal_mask, S, torch.full_like(S, -1e6))
+
                     # 当前 block 内，每一行的最大值
                     row_max = S.max(dim=1, keepdim=True).values  # (Bq, 1)
 
@@ -115,6 +123,7 @@ class FlashAttentionAutograd(torch.autograd.Function):
         ctx.scale = scale
         ctx.Bq = Bq
         ctx.Bk = Bk
+        ctx.is_causal = is_causal
 
         return O
     
@@ -124,6 +133,7 @@ class FlashAttentionAutograd(torch.autograd.Function):
         scale = ctx.scale
         Bq = ctx.Bq
         Bk = ctx.Bk
+        is_causal = ctx.is_causal
 
         B, Nq, d = Q.shape
         Nk = K.shape[1]
@@ -157,6 +167,14 @@ class FlashAttentionAutograd(torch.autograd.Function):
                     # P_ij = exp(S_ij - L_i)
                     # --------------------------------------------
                     S = q_i @ k_j.T * scale
+
+                    if is_causal:
+                        q_start = i * Bq
+                        k_start = j * Bk
+                        q_idx = q_start + torch.arange(q_i.shape[0], device=Q.device).unsqueeze(1)
+                        k_idx = k_start + torch.arange(k_j.shape[0], device=Q.device).unsqueeze(0)
+                        causal_mask = q_idx >= k_idx
+                        S = torch.where(causal_mask, S, torch.full_like(S, -1e6))
                     P = torch.exp(S - L_i.unsqueeze(1))
 
                     # -------- dV --------
@@ -172,4 +190,4 @@ class FlashAttentionAutograd(torch.autograd.Function):
                     # -------- dK --------
                     dK[b, j * Bk:(j + 1) * Bk] += dS.T @ q_i * scale
 
-        return dQ, dK, dV
+        return dQ, dK, dV, None

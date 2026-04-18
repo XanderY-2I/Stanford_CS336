@@ -200,6 +200,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=7)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--context_length", type=int, default=128)
+    parser.add_argument("--vocab_size", type=int, default=50257)
     parser.add_argument("--d_model", type=int, default=384)
     parser.add_argument("--num_heads", type=int, default=6)
     parser.add_argument("--num_layers", type=int, default=24)
@@ -430,7 +431,7 @@ def main():
         if epoch % 1 == 0:
 
             save_checkpoint(
-                path=f"ckpt/epoch_{epoch}.pt",
+                path=os.path.join(args.checkpoint_dir, f"epoch_{epoch}.pt"),
                 model=model,
                 optimizer=optimizer,
                 iteration=step_t,

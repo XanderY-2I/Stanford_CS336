@@ -5,8 +5,8 @@
 ## 📁 文件夹结构
 
 ```
-assignment6_evaluation/
-├── demo.ipynb                    # 主要的演示notebook
+assignment6-evaluation/
+├── README.ipynb                 # 主要的演示notebook
 ├── lm_eval_demo.py              # lm-evaluation-harness 极简实现脚本
 ├── evalscope_demo.py            # evalscope 极简实现脚本
 ├── data/                        # 数据文件夹
@@ -16,7 +16,7 @@ assignment6_evaluation/
 │   └── 20260120_000654/         
 ├── images/                      # 图片
 │   └── evalscope_panel.png      
-├── lm-evaluation-harness/       # lm-evaluation-harness 框架源码
+├── lm-evaluation-harness/       # （可选）本地克隆的lm-eval框架源码
 └── README.md                    # 本文件
 ```
 
@@ -75,7 +75,7 @@ pip install 'evalscope[app]' -U  # 可视化依赖
 
 ### 开始学习
 
-进入 `demo.ipynb` 跟着学习两种框架的简单使用，更详细内容可参考框架的指导手册。
+进入 `README.ipynb` 跟着学习两种框架的简单使用，更详细内容可参考框架的指导手册。
 
 如果你想直接运行：
 
@@ -91,6 +91,20 @@ python lm_eval_demo.py
 ```python
 # 运行evalscope演示
 python evalscope_demo.py
+```
+
+### 运行前快速自检
+
+```bash
+python - <<'PY'
+mods = ['lm_eval', 'evalscope']
+for m in mods:
+	try:
+		__import__(m)
+		print(m, 'OK')
+	except Exception:
+		print(m, 'MISSING')
+PY
 ```
 
 ## 📝 使用建议

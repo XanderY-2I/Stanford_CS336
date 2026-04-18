@@ -204,3 +204,37 @@ class FlashAttentionTriton(torch.autograd.Function):
         ctx.save_for_backward(Q, K, V, L)
         ctx.is_causal = is_causal
         return O
+
+    @staticmethod
+    def backward(ctx, dO):
+        Q, K, V, _L = ctx.saved_tensors
+        is_causal = ctx.is_causal
+
+        with torch.enable_grad():
+            q = Q.detach().requires_grad_(True)
+            k = K.detach().requires_grad_(True)
+            v = V.detach().requires_grad_(True)
+
+            d = q.shape[-1]
+            scale = d ** -0.5
+            scores = torch.matmul(q, k.transpose(-1, -2)) * scale
+            if is_causal:
+                n_queries = q.shape[-2]
+                n_keys = k.shape[-2]
+                causal_mask = (
+                    torch.arange(n_queries, device=q.device)[:, None]
+                    >= torch.arange(n_keys, device=q.device)[None, :]
+                )
+                scores = torch.where(causal_mask.unsqueeze(0), scores, torch.full_like(scores, -1e6))
+            probs = torch.softmax(scores, dim=-1)
+            o = torch.matmul(probs, v)
+
+            dQ, dK, dV = torch.autograd.grad(
+                outputs=o,
+                inputs=(q, k, v),
+                grad_outputs=dO,
+                retain_graph=False,
+                allow_unused=False,
+            )
+
+        return dQ, dK, dV, None

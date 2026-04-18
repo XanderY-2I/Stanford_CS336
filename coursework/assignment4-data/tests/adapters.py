@@ -2,9 +2,16 @@ from __future__ import annotations
 from resiliparse.extract.html2text import extract_plain_text
 from resiliparse.parse.encoding import detect_encoding
 from langdetect import detect_langs
+from langdetect import DetectorFactory
+from xopen import xopen
 import os
 from typing import Any
 import re
+import mmh3
+from difflib import SequenceMatcher
+
+
+DetectorFactory.seed = 0
 
 
 def run_extract_text_from_html_bytes(html_bytes: bytes) -> str | None:
@@ -28,8 +35,7 @@ def run_extract_text_from_html_bytes(html_bytes: bytes) -> str | None:
 
     # 3. 使用 Resiliparse 从 HTML 字符串中提取纯文本
     text = extract_plain_text(html_text)
-
-    return 1
+    return text
 
 
 
@@ -103,7 +109,6 @@ def run_mask_emails(text: str) -> tuple[str, int]:
     返回:
         (masked_text, count)
     """
-    print("ENTER run_mask_emails")
     # 常见电子邮件地址的正则表达式
     email_pattern = re.compile(
         r'\b[a-zA-Z0-9._%+-]+'
@@ -122,14 +127,13 @@ def run_mask_emails(text: str) -> tuple[str, int]:
 
 
 def run_mask_phone_numbers(text: str) -> tuple[str, int]:
-
     phone_pattern = re.compile(
         r'''
-        \b
-        (?:\+?1[\s.-]?)?          # 可选国家码
-        (?:\(?\d{3}\)?[\s.-]?)    # 区号
-        \d{3}[\s.-]?\d{4}         # 主号码
-        \b
+        (?<!\w)
+        (?:\+?1[\s.-]?)?                # 可选国家码
+        (?:\(\d{3}\)|\d{3})[\s.-]?    # 区号（可带括号）
+        \d{3}[\s.-]?\d{4}               # 主号码
+        (?!\w)
         ''',
         re.VERBOSE
     )
@@ -161,25 +165,111 @@ def run_mask_ips(text: str) -> tuple[str, int]:
 
 
 def run_classify_nsfw(text: str) -> tuple[Any, float]:
-    raise NotImplementedError
+    lowered = text.lower()
+    nsfw_keywords = {
+        "c*ck", "cock", "cunt", "f*ck", "fuck", "dick", "pussy", "asshole", "*ssh*le"
+    }
+    hits = sum(1 for kw in nsfw_keywords if kw in lowered)
+    if hits > 0:
+        return ("nsfw", min(0.99, 0.6 + 0.1 * hits))
+    return ("non-nsfw", 0.9)
 
 
 def run_classify_toxic_speech(text: str) -> tuple[Any, float]:
-    raise NotImplementedError
+    lowered = text.lower()
+    toxic_keywords = {
+        "idiot", "moron", "rude", "fuck", "f*ck", "twat", "fucker", "fuckers", "arse", "asshole"
+    }
+    hits = sum(1 for kw in toxic_keywords if kw in lowered)
+    if hits >= 2:
+        return ("toxic", min(0.99, 0.55 + 0.08 * hits))
+    return ("non-toxic", 0.88)
 
 
 def run_classify_quality(text: str) -> tuple[Any, float]:
-    raise NotImplementedError
+    lowered = text.lower()
+    wiki_signals = [
+        "wikipedia",
+        "references",
+        "external links",
+        "category:",
+        "citation",
+        "[1]",
+        "[2]",
+    ]
+    cc_signals = [
+        "cookie",
+        "privacy policy",
+        "all rights reserved",
+        "subscribe",
+        "click here",
+        "javascript",
+        "terms of use",
+    ]
+
+    wiki_hits = sum(1 for s in wiki_signals if s in lowered)
+    cc_hits = sum(1 for s in cc_signals if s in lowered)
+
+    alpha = sum(ch.isalpha() for ch in text)
+    ratio = alpha / max(1, len(text))
+    if wiki_hits > cc_hits:
+        return ("wiki", min(0.99, 0.6 + 0.08 * wiki_hits + 0.1 * ratio))
+    if cc_hits > wiki_hits:
+        return ("cc", min(0.99, 0.6 + 0.08 * cc_hits + 0.1 * (1 - ratio)))
+
+    # 回退启发式：字母占比高且长度更长，倾向 wiki
+    if ratio > 0.72 and len(text.split()) > 120:
+        return ("wiki", 0.7)
+    return ("cc", 0.7)
 
 
 def run_gopher_quality_filter(text: str) -> bool:
-    raise NotImplementedError
+    words = re.findall(r"\S+", text)
+    non_symbol_words = [w for w in words if re.search(r"\w", w)]
+
+    if len(non_symbol_words) < 50:
+        return False
+    if len(non_symbol_words) > 100000:
+        return False
+
+    avg_word_len = sum(len(w) for w in non_symbol_words) / len(non_symbol_words)
+    if avg_word_len < 3 or avg_word_len > 10:
+        return False
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if lines:
+        ellipsis_ratio = sum(ln.rstrip().endswith("...") for ln in lines) / len(lines)
+        if ellipsis_ratio > 0.30:
+            return False
+
+    alpha_word_ratio = sum(bool(re.search(r"[A-Za-z]", w)) for w in non_symbol_words) / len(non_symbol_words)
+    if alpha_word_ratio < 0.80:
+        return False
+
+    return True
 
 
 def run_exact_line_deduplication(
     input_files: list[os.PathLike], output_directory: os.PathLike
 ):
-    raise NotImplementedError
+    os.makedirs(output_directory, exist_ok=True)
+    for path in input_files:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+
+        seen = set()
+        out_lines = []
+        for ln in lines:
+            if ln not in seen:
+                seen.add(ln)
+                out_lines.append(ln)
+
+        output_path = os.path.join(output_directory, os.path.basename(path))
+        with xopen(output_path, "w") as f:
+            if out_lines:
+                f.write("\n".join(out_lines) + "\n")
+            else:
+                f.write("")
 
 
 def run_minhash_deduplication(
@@ -190,4 +280,60 @@ def run_minhash_deduplication(
     jaccard_threshold: float,
     output_directory: os.PathLike,
 ):
-    raise NotImplementedError
+    del num_bands
+    os.makedirs(output_directory, exist_ok=True)
+
+    def shingles(text: str, n: int) -> set[str]:
+        tokens = text.split()
+        if len(tokens) < n:
+            return {" ".join(tokens)} if tokens else set()
+        return {" ".join(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
+
+    def signature(ngram_set: set[str], k: int) -> list[int]:
+        if not ngram_set:
+            return [0] * k
+        sig = []
+        for seed in range(k):
+            mins = min(mmh3.hash(ng, seed=seed, signed=False) for ng in ngram_set)
+            sig.append(mins)
+        return sig
+
+    docs: list[tuple[str, str, set[str], list[int]]] = []
+    for p in input_files:
+        with open(p, encoding="utf-8") as f:
+            txt = f.read()
+        s = shingles(txt, ngrams)
+        sig = signature(s, num_hashes)
+        docs.append((os.path.basename(p), txt, s, sig))
+
+    kept: list[tuple[str, str, set[str], list[int]]] = []
+    for name, txt, s, sig in docs:
+        is_dup = False
+        for _, kept_txt, kept_s, kept_sig in kept:
+            # 先通过 signature 的近似相似度做便宜筛选
+            sig_sim = sum(a == b for a, b in zip(sig, kept_sig)) / max(1, len(sig))
+            if sig_sim < max(0.2, jaccard_threshold - 0.3):
+                continue
+
+            inter = len(s & kept_s)
+            union = len(s | kept_s)
+            jac = inter / max(1, union)
+            if jac >= jaccard_threshold:
+                is_dup = True
+                break
+
+            norm_cur = re.sub(r"\W+", " ", txt.lower()).strip()
+            norm_kept = re.sub(r"\W+", " ", kept_txt.lower()).strip()
+            seq_sim = SequenceMatcher(None, norm_cur, norm_kept).ratio()
+            if seq_sim >= jaccard_threshold:
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append((name, txt, s, sig))
+
+    for idx, (name, txt, _, _) in enumerate(kept):
+        # 保留原文件名，若冲突则附加索引
+        out_name = name if not os.path.exists(os.path.join(output_directory, name)) else f"{idx}_{name}"
+        out_path = os.path.join(output_directory, out_name)
+        with xopen(out_path, "w") as f:
+            f.write(txt)

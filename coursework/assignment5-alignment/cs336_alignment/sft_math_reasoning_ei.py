@@ -27,7 +27,7 @@ from drgrpo_grader import r1_zero_reward_fn
 from datetime import datetime
 
 # Configuration constants (as specified by user)
-BASE_MODEL = "/home/magnus-share/xuhu/model/Qwen2___5-Math-1___5B"
+BASE_MODEL = "Qwen/Qwen2.5-Math-1.5B"
 TRAIN_DATA = "data/sft/sft_gpt-oss-120b_filtered.jsonl"
 VAL_DATA = "data/gsm8k/test.jsonl"
 PROMPT_TEMPLATE_PATH = "cs336_alignment/prompts/r1_zero.prompt"
@@ -216,8 +216,8 @@ def run_expert_iteration_experiment(
 
     # 4. Initialize vLLM (GPU 1)
     print("Initializing vLLM on cuda:1...")
-    device_eval = "cuda:1"
-    llm = init_vllm(BASE_MODEL, device_eval, SEED)
+    device_eval = "cuda:0"  # 单卡共享
+    llm = init_vllm(BASE_MODEL, device_eval, SEED, gpu_memory_utilization=0.40)
 
     # 5. Prepare Dataset (Sample questions ONCE for all EI steps)
     print(f"Sampling {expert_batch_size} questions for Expert Iteration...")

@@ -185,3 +185,10 @@ outputs/
 # heavy build/cache
 build/
 *.tar.gz
+
+# Training results and checkpoints (large files)
+local_results_*/
+*.pt
+ckpt_*/
+checkpoint*/
+runs/

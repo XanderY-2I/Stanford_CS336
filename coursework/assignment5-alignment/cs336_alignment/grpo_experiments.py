@@ -50,7 +50,7 @@ import gc
 @dataclass
 class GRPOConfig:
     # Model & Data
-    base_model: str = "/home/magnus-share/xuhu/model/Qwen2___5-Math-1___5B"
+    base_model: str = "Qwen/Qwen2.5-Math-1.5B"
     train_data_path: str = "data/sft/sft_gpt-oss-120b_filtered.jsonl"
     val_data_path: str = "data/gsm8k/test.jsonl"
     output_dir: str = "results/grpo"
@@ -81,12 +81,12 @@ class GRPOConfig:
     eval_every_steps: int = 10
     eval_max_examples: int = 256  # max=1319
 
-    # Devices
-    device_policy: str = "cuda:1"
+    # Devices (单卡模式)
+    device_policy: str = "cuda:0"
     device_eval: str = "cuda:0"
 
-    # vLLM memory behavior
-    vllm_gpu_memory_utilization: float = 0.7
+    # vLLM memory behavior (单卡共享)
+    vllm_gpu_memory_utilization: float = 0.35
 
     # Generation params
     gen_temperature: float = 1.0
@@ -576,7 +576,7 @@ def run_baseline_experiment():# 未完成，卡在reinforce_with_baseline
             # eval_max_tokens=20,      # 评估时也生成极短回复
             # eval_max_examples=2,     # 评估集只取 2 条数据，瞬间完成
             # 
-            device_policy="cuda:1",
+            device_policy="cuda:0",  # 单卡
             device_eval="cuda:0",
             n_grpo_steps=50,  # Shorter for sweep
             # rollout_batch_size=64, 

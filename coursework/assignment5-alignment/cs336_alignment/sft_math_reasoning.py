@@ -25,7 +25,7 @@ from drgrpo_grader import r1_zero_reward_fn
 # from datetime import datetime
 
 # Configuration constants (as specified)
-BASE_MODEL = "/home/magnus-share/xuhu/model/Qwen2___5-Math-1___5B"
+BASE_MODEL = "Qwen/Qwen2.5-Math-1.5B"
 VAL_PATH = "data/gsm8k/test.jsonl"
 RAW_TRAIN = "data/sft/sft_gpt-oss-120b.jsonl"
 FILTERED_TRAIN = "data/sft/sft_gpt-oss-120b_filtered.jsonl"
@@ -194,8 +194,8 @@ def run_sft_experiment(train_data_path: str, max_examples: int = -1,
 
     # 5. Initialize vLLM (GPU 1)
     print("Initializing vLLM on cuda:1...")
-    device_eval = "cuda:1"
-    llm = init_vllm(BASE_MODEL, device_eval, SEED)
+    device_eval = "cuda:0"  # 单卡共享
+    llm = init_vllm(BASE_MODEL, device_eval, SEED, gpu_memory_utilization=0.40)
 
     # Evaluation sampling parameters
     eval_sampling_params = SamplingParams(

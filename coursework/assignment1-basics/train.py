@@ -200,19 +200,40 @@ def main():
     parser.add_argument("--min_lr", type=float, default=3e-5)
     parser.add_argument("--checkpoint_dir", type=str, default="./ckpt")
     parser.add_argument("--data_path", type=str, default="data.bin")
+
+    # === Kaggle/Cloud 增强参数 ===
+    parser.add_argument("--data_fraction", type=float, default=1.0)
+    parser.add_argument("--max_train_steps", type=int, default=None)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=1)
+    parser.add_argument("--use_amp", action="store_true")
+    parser.add_argument("--multi_gpu", action="store_true")
+    parser.add_argument("--use_compile", action="store_true")
+    parser.add_argument("--val_every", type=int, default=1)
+    parser.add_argument("--log_every", type=int, default=50)
+    parser.add_argument("--dummy_data_blocks", type=int, default=500)
     args = parser.parse_args()
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # === GPU 检测 ===
+    if torch.cuda.is_available():
+        device = "cuda"
+        n_gpus = torch.cuda.device_count()
+        print(f"检测到 {n_gpus} 张 GPU: {[torch.cuda.get_device_name(i) for i in range(n_gpus)]}")
+        for i in range(n_gpus):
+            free, total = torch.cuda.mem_get_info(i)
+            print(f"  GPU {i}: {free/1024**3:.1f}GB free / {total/1024**3:.1f}GB total")
+    else:
+        device = "cpu"
+        n_gpus = 0
     print(f"Using Device: {device}")
     os.makedirs(args.checkpoint_dir, exist_ok=True)
 
     # 生成模拟数据 (dtype必须为int32以匹配Dataset读取)
     if not os.path.exists(args.data_path):
-        print(f"创建模拟数据{args.data_path}...")
-        # 保证有足够的数据生成若干batch
-        dummy_len = args.context_length * args.batch_size * 20
-        dummy_data = np.random.randint(0, args.vocab_size, (dummy_len,), dtype=np.int32)
+        print(f"创建模拟数据 {args.data_path}...")
+        min_tokens = args.context_length * (args.batch_size + 1) * args.dummy_data_blocks + args.context_length + 2
+        dummy_data = np.random.randint(0, args.vocab_size, (min_tokens,), dtype=np.int32)
         dummy_data.tofile(args.data_path)
+        print(f"  -> {min_tokens:,} tokens ({os.path.getsize(args.data_path)/1024/1024:.2f} MB)")
 
     total_ds = CausalMemmapDataset(args.data_path, args.context_length)
     total_blocks = len(total_ds)
@@ -274,106 +295,122 @@ def main():
         num_heads=args.num_heads,
         num_layers=args.num_layers,
         max_seq_len=args.context_length
-    ).to(device)
+    )
 
     print(f"模型参数量: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
+
+    # === 多 GPU (DataParallel) ===
+    if args.multi_gpu and n_gpus >= 2:
+        model = nn.DataParallel(model)
+        print(f"已启用 DataParallel，使用 {n_gpus} 张 GPU")
+
+    model = model.to(device)
+
+    # === torch.compile ===
+    if args.use_compile and hasattr(torch, 'compile'):
+        print("已启用 torch.compile")
+        model = torch.compile(model)
+
+    # === AMP ===
+    scaler = torch.amp.GradScaler('cuda', enabled=args.use_amp)
+    if args.use_amp:
+        print("已启用 AMP (fp16) 混合精度训练")
 
     optimizer = CustomAdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
     criterion = nn.CrossEntropyLoss()
 
     total_steps = len(train_loader) * args.epochs
+    if args.max_train_steps and args.max_train_steps < total_steps:
+        total_steps = args.max_train_steps
     warmup_steps = int(0.1 * total_steps)
+    print(f"预计总步数: {total_steps} (warmup: {warmup_steps} 步)")
     step_t = 0
     step_v = 0
 
     for epoch in range(1, args.epochs + 1):
-        epoch_start_time = time.time()  # 记录开始时间
-        model.train()  # 开启训练模式
+        epoch_start_time = time.time()
+        model.train()
 
-        current_epoch_losses = []  # 用于计算当前Epoch平均Loss
-        print(f"\n--- Epoch {epoch} ---")
+        current_epoch_losses = []
+        print(f"\n--- Epoch {epoch}/{args.epochs} ---")
         print(f"初始内存占用: {get_memory_usage(device)}")
+        optimizer.zero_grad()
 
         for batch_idx, (x, y) in enumerate(train_loader):
+            # 检查最大步数限制
+            if args.max_train_steps and step_t >= args.max_train_steps:
+                print(f"已达到 max_train_steps={args.max_train_steps}，停止训练。")
+                break
+
             x, y = x.to(device), y.to(device)
 
-            # 更新学习率
+            # 学习率调度
             lr = get_lr_cosine_schedule(step_t, args.lr, args.min_lr, warmup_steps, total_steps)
             for param_group in optimizer.param_groups:
                 param_group['lr'] = lr
 
-            optimizer.zero_grad()
-            logits = model(x)  # (B, T, Vocab)
+            # AMP 前向传播
+            with torch.amp.autocast('cuda', enabled=args.use_amp):
+                logits = model(x)
+                loss = criterion(logits.view(-1, args.vocab_size), y.view(-1))
+                loss = loss / args.gradient_accumulation_steps
 
-            loss = criterion(logits.view(-1, args.vocab_size), y.view(-1))
+            scaler.scale(loss).backward()
 
-            # 变量名定义
-            loss_val = loss.item()
+            # 梯度累积
+            if (batch_idx + 1) % args.gradient_accumulation_steps == 0:
+                scaler.unscale_(optimizer)
+                run_gradient_clipping(model.parameters(), max_norm=1.0)
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad()
+
+            loss_val = loss.item() * args.gradient_accumulation_steps
             ppl_val = math.exp(loss_val)
 
-            loss.backward()
-            run_gradient_clipping(model.parameters(), max_norm=1.0)
-            optimizer.step()
-
-            # 记录Step级别
             current_epoch_losses.append(loss_val)
             train_ppls.append(ppl_val)
             step_t += 1
 
-            if batch_idx % 100 == 0:  # 减少打印频率
+            if batch_idx % args.log_every == 0:
                 mem_status = get_memory_usage(device)
-                print(f"Step {batch_idx} | 实时内存: {mem_status}")
-                print(f"Epoch {epoch} | Step {step_t}/{total_steps} | "
-                      f"LR: {lr:.6f} | Train Loss: {loss_val:.4f} | Train PPL: {ppl_val:.4f}")
+                print(f"Step {step_t}/{total_steps} | LR: {lr:.6f} | "
+                      f"Loss: {loss_val:.4f} | PPL: {ppl_val:.4f} | Mem: {mem_status}")
+
+        # 如果达到最大步数，跳出 epoch 循环
+        if args.max_train_steps and step_t >= args.max_train_steps:
+            break
 
         # Epoch结束统计
-        if len(current_epoch_losses) > 0:
-            epoch_tloss = sum(current_epoch_losses) / len(current_epoch_losses)
-            epoch_tppl = math.exp(epoch_tloss)
-        else:
-            epoch_tloss, epoch_tppl = 0.0, 0.0
-        epoch_train_end_time = time.time()
-        train_duration = epoch_train_end_time - epoch_start_time
+        epoch_tloss = sum(current_epoch_losses) / len(current_epoch_losses) if current_epoch_losses else 0.0
+        epoch_tppl = math.exp(epoch_tloss) if epoch_tloss > 0 else 0.0
+        train_duration = time.time() - epoch_start_time
 
-        # 计算并打印训练统计
-        epoch_tloss = sum(current_epoch_losses) / len(current_epoch_losses) if current_epoch_losses else 0
         print(f"[Epoch {epoch} 训练完成] 耗时: {train_duration:.2f}s | "
-              f"平均Loss: {epoch_tloss:.4f} | 内存占用: {get_memory_usage(device)}")
-        epoch_avg_tlosses.append(epoch_tloss)
-        epoch_avg_tppls.append(epoch_tppl)
-        print(f"[Epoch {epoch} END] Train Avg Loss: {epoch_tloss:.4f} | Train PPL: {epoch_tppl:.2f}\n")
+              f"平均Loss: {epoch_tloss:.4f} | PPL: {epoch_tppl:.2f} | 内存: {get_memory_usage(device)}")
 
         # 验证
-        val_start_time = time.time()
-        model.eval()
-        val_losses = []  # 初始化列表
+        if epoch % args.val_every == 0:
+            val_start_time = time.time()
+            model.eval()
+            val_losses = []
 
-        with torch.no_grad():
-            for batch_idx, (x, y) in enumerate(val_loader):
-                x, y = x.to(device), y.to(device)
-                logits = model(x)
-                loss = criterion(logits.view(-1, args.vocab_size), y.view(-1))
-                val_losses.append(loss.item())
-                step_v += 1
-                val_ppl = math.exp(loss.item())
+            with torch.no_grad():
+                for batch_idx, (x, y) in enumerate(val_loader):
+                    x, y = x.to(device), y.to(device)
+                    with torch.amp.autocast('cuda', enabled=args.use_amp):
+                        logits = model(x)
+                        loss = criterion(logits.view(-1, args.vocab_size), y.view(-1))
+                    val_losses.append(loss.item())
+                    step_v += 1
+                    val_ppls.append(math.exp(loss.item()))
 
-                val_ppls.append(val_ppl)
-
-            if len(val_losses) > 0:
-                epoch_vloss = sum(val_losses) / len(val_losses)
-                epoch_vppl = math.exp(epoch_vloss)
-            else:
-                epoch_vloss, epoch_vppl = 0.0, 0.0
-
-            epoch_avg_vlosses.append(epoch_vloss)
-            epoch_avg_vppls.append(epoch_vppl)
+            epoch_vloss = sum(val_losses) / len(val_losses) if val_losses else 0.0
+            epoch_vppl = math.exp(epoch_vloss) if epoch_vloss > 0 else 0.0
 
             val_duration = time.time() - val_start_time
-            epoch_vloss = sum(val_losses) / len(val_losses) if val_losses else 0
             print(f"[Epoch {epoch} 验证完成] 耗时: {val_duration:.2f}s | "
-                  f"验证Loss: {epoch_vloss:.4f} | 内存占用: {get_memory_usage(device)}")
-
-            print(f"[Epoch {epoch} END] Val Avg Loss: {epoch_vloss:.4f} | Val PPL: {epoch_vppl:.2f}")
+                  f"Val Loss: {epoch_vloss:.4f} | Val PPL: {epoch_vppl:.2f}")
 
         save_ppl_curve(
             train_ppls,
@@ -382,10 +419,9 @@ def main():
         )
 
         if epoch % 1 == 0:
-
             save_checkpoint(
                 path=os.path.join(args.checkpoint_dir, f"epoch_{epoch}.pt"),
-                model=model,
+                model=model.module if args.multi_gpu else model,
                 optimizer=optimizer,
                 iteration=step_t,
                 epoch=epoch,
